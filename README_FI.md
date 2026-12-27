@@ -11,7 +11,7 @@ Huomio! Projekti on hahmotelmavaiheessa ja koodit on suurelta osin generoitu tek
 * 🌡️ **Lämmityksen etäohjaus:** Ilmastoinnin/lämmityksen käynnistys ja välitön pakkosammutus.
 * 🔋 **Latauksen etäohjaus:** Latausajastimen ohitus (latauksen aloitus).
 * 🔐 **Ovien lukitus:** Lukitse ja avaa ovet etänä (oletuksena pois päältä, kytke päälle asetuksista).
-* 🔕 **Ilmoitusruudun automaattinen kuittaus:** Kuittaa ZE1:n tietoviihdejärjestelmän aloitusilmoituksen (nag screen) automaattisesti, kun laite on kytketty AV-CAN-väylään.
+* 🔕 **Ilmoitusruudun automaattinen kuittaus:** Kuittaa ZE1- ja AZE0-mallien tietoviihdejärjestelmän aloitusilmoituksen (nag screen) automaattisesti, kun laite on kytketty AV-CAN-väylään.
 * 📊 **Auton tila:** Lukee väylältä akun tarkan varausprosentin (SOC) ja sisälämpötilan.
 * 📍 **Sijainnin seuranta:** AV-CAN-väylän GPS-koordinaatit näytetään web-käyttöliittymässä Google Maps -linkin kera, julkaistaan MQTT:hen ja tunnistetaan Home Assistantissa (oletuksena pois päältä, kytkettävissä `tracking`-asetuksella).
 * 🌐 **Web-käyttöliittymä:** Toimii suoraan puhelimen selaimella, yksinkertainen ja kevyt.
@@ -76,7 +76,10 @@ reboot
 * `mqtt_tls` (Ota MQTT:n TLS käyttöön/pois; oletus: `true`)
 * `locking_enabled` (Ota ovien lukitustoiminto käyttöön; oletus: `false`)
 * `hass_discovery` (Ota Home Assistantin tunnistusviestit käyttöön/pois; oletus: `true`)
-* `nag_dismiss` (Ota tietoviihdejärjestelmän ilmoitusruudun automaattinen kuittaus käyttöön/pois AV-CAN-väylällä; oletus: `true`)
+* `nag_dismiss` (Ota tietoviihdejärjestelmän ilmoitusruudun automaattinen kuittaus käyttöön/pois AV-CAN-väylällä ZE1- ja AZE0-malleissa; oletus: `true`)
+* `aze0_nag_button` (AZE0-mallissa `0x681`-väylällä emuloitava painike: `status`, `map`, `fm`, `menu`, `ze`, `cd`, `aux` tai heksakoodi `0x80`–`0xFF`; oletus: `status`)
+* `aze0_nag_delay` (Viive millisekunteina AZE0:n AV-CAN-väylän heräämisestä ennen kuittausta, `0`–`60000`; oletus: `9000`)
+* `aze0_nag_frames` (Lähetettävien `0x681`-kehysten määrä AZE0-kuittauksessa, `1`–`5`; oletus: `3` = painallus, pito, vapautus; `1` = yksittäinen painalluskehys)
 * `tracking` (Ota GPS-sijainnin seuranta käyttöön/pois: web-käyttöliittymä, MQTT-julkaisu ja Home Assistant -entiteetit; oletus: `false`. Kytke päälle komennolla: `set tracking true`)
 
 **Wi-Fi-tilat:**

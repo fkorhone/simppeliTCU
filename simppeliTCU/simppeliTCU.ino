@@ -131,6 +131,15 @@ void handleNagScreenPopup() {
   startSequence(CanSequence::DISMISS_NAG, millis());
 }
 
+void handleAze0NagScreenPopup() {
+  if (!getNagDismissEnabled() || activeSequence != CanSequence::NONE) {
+    return;
+  }
+  Serial.println("### Dismiss AZE0 Nag Screen! ###");
+  logSequenceStart();
+  startSequence(CanSequence::DISMISS_NAG_AZE0, millis());
+}
+
 void handleGPSData(const LeafGpsData& gps) {
   if (!getTrackingEnabled()) {
     return;
@@ -352,6 +361,11 @@ void setup() {
   Serial.begin(115200);
   Serial.println("\nsimppeliTCU " FW_FULL_VERSION);
   initConfiguration();
+  setAze0NagConfig(
+      parseAze0NagButtonCode(getAze0NagButton()),
+      static_cast<uint32_t>(getAze0NagDelay()),
+      static_cast<uint8_t>(getAze0NagFrames())
+  );
 
   bool staEnabled = strlen(getWifiSSID()) > 0;
   bool apEnabled = strlen(getApSSID()) > 0;

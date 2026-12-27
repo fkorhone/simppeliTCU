@@ -11,7 +11,7 @@ NOTE: This project is currently a draft implementation generated mainly with AI.
 * 🌡️ **Remote Climate Control:** Start and active abort of the cabin heater/AC.
 * 🔋 **Remote Charging:** Override the charge timer to start charging.
 * 🔐 **Door Locking:** Lock and unlock doors remotely (disabled by default, enable via configuration).
-* 🔕 **Nag Screen Auto-Dismiss:** Automatically dismisses ZE1 infotainment nag/popup screen when connected to AV-CAN bus.
+* 🔕 **Nag Screen Auto-Dismiss:** Automatically dismisses ZE1 and AZE0 infotainment nag/popup screens when connected to the AV-CAN bus.
 * 📊 **Live Data:** Reads State of Charge (SOC %) and Cabin Temperature from the CAN bus.
 * 📍 **Location Tracking:** GPS coordinates from the AV-CAN bus shown in the web UI with a Google Maps link, published to MQTT and discovered by Home Assistant (can be turned on via the `tracking` configuration, disabled by default).
 * 🌐 **Web UI:** Simple, lightweight mobile-friendly web interface.
@@ -77,7 +77,10 @@ reboot
 * `mqtt_tls` (Enable/disable TLS for MQTT connection; default: `true`)
 * `locking_enabled` (Enable door lock/unlock functionality; default: `false`)
 * `hass_discovery` (Enable/disable Home Assistant discovery messages; default: `true`)
-* `nag_dismiss` (Enable/disable automatic infotainment nag screen dismissal on AV-CAN; default: `true`)
+* `nag_dismiss` (Enable/disable automatic infotainment nag screen dismissal on AV-CAN for ZE1 and AZE0; default: `true`)
+* `aze0_nag_button` (AZE0 button emulated on `0x681`: `status`, `map`, `fm`, `menu`, `ze`, `cd`, `aux`, or raw hex `0x80`–`0xFF`; default: `status`)
+* `aze0_nag_delay` (Delay in milliseconds after AZE0 AV-CAN wakes up before dismissing, `0`–`60000`; default: `9000`)
+* `aze0_nag_frames` (Number of `0x681` frames per AZE0 dismiss burst, `1`–`5`; default: `3` = press, hold, release; `1` = single press frame)
 * `tracking` (Enable/disable GPS location tracking: web UI display, MQTT publishing and Home Assistant discovery entities; default: `false`. Set to `true` to turn location tracking on: `set tracking true`)
 
 **Wi-Fi Modes:**

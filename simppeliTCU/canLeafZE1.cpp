@@ -1,4 +1,6 @@
 #include "canLeafZE1.h"
+#include <cctype>
+#include <cstdlib>
 #include <cstring>
 
 // Message parser dispatch
@@ -23,7 +25,26 @@ void handleTempMessage(const uint8_t* data, uint8_t len) {
     handleCabinTemp(temp);
 }
 
+static uint8_t internal_aze0_seq_nibble = AV_SEQ_MIN;
+
 void handleCarAwakeMessage(const uint8_t* data, uint8_t len) {
+    // On AZE0 AV-CAN, 0x601 is the infotainment keep-alive (0xF0) / ACK (0xE0)
+    // paired with 0x681. Do not confuse it with IT-CAN wakeup (0x601: 83 C0).
+    if (data != nullptr && len >= 1) {
+        uint8_t header = static_cast<uint8_t>(extractBits(data, av_header_byte_field));
+        if (header == AV_KEEPALIVE_HEADER) {
+            return;
+        }
+        if (header == AV_ACK_HEADER) {
+            if (len >= 2) {
+                uint8_t seq = static_cast<uint8_t>(extractBits(data, av_seq_nibble_field));
+                if (seq >= AV_SEQ_MIN && seq <= AV_SEQ_MAX) {
+                    internal_aze0_seq_nibble = seq;
+                }
+            }
+            return;
+        }
+    }
     handleCarAwake();
 }
 
@@ -127,6 +148,22 @@ static bool nag_popup_armed = false;
 static bool nag_popup_pending = false;
 static bool car_in_reverse = false;
 
+enum class Aze0NagState {
+    SLEEPING,
+    WAITING_DELAY,
+    PENDING_REVERSE,
+    ACTIVE
+};
+
+static uint8_t aze0_nag_button_code = AZE0_NAG_DEFAULT_BUTTON;
+static uint32_t aze0_nag_delay_ms = AZE0_NAG_DEFAULT_DELAY_MS;
+static uint8_t aze0_nag_frame_count = AZE0_NAG_DEFAULT_FRAMES;
+static Aze0NagState aze0_nag_state = Aze0NagState::SLEEPING;
+static bool aze0_rx_seen = false;
+static bool aze0_user_button_seen = false;
+static unsigned long aze0_wake_time_ms = 0;
+static unsigned long aze0_last_rx_ms = 0;
+
 static bool isAVBootInitFrame(const uint8_t* data) {
     return extractBits(data, av_frame_type_field) == AV_FRAME_TYPE_SINGLE &&
            extractBits(data, av_seq_nibble_field) == AV_SEQ_BOOT_INIT;
@@ -154,12 +191,114 @@ void handleShifterMessage(const uint8_t* data, uint8_t len) {
             activeSequence = CanSequence::NONE;
             currentPhase = SeqPhase::IDLE;
             nag_popup_pending = true;
+        } else if (activeSequence == CanSequence::DISMISS_NAG_AZE0) {
+            activeSequence = CanSequence::NONE;
+            currentPhase = SeqPhase::IDLE;
+            aze0_nag_state = Aze0NagState::PENDING_REVERSE;
         }
     } else if (car_in_reverse) {
         car_in_reverse = false;
         if (nag_popup_pending) {
             triggerNagScreenPopup();
         }
+        if (aze0_nag_state == Aze0NagState::PENDING_REVERSE && activeSequence == CanSequence::NONE) {
+            aze0_nag_state = Aze0NagState::ACTIVE;
+            handleAze0NagScreenPopup();
+        }
+    }
+}
+
+void handleAze0PanelMessage(const uint8_t* data, uint8_t len) {
+    (void)len;
+    uint8_t header = static_cast<uint8_t>(extractBits(data, av_header_byte_field));
+    uint8_t frameType = static_cast<uint8_t>(extractBits(data, av_frame_type_field));
+
+    if (header == AV_KEEPALIVE_HEADER) {
+        aze0_rx_seen = true;
+        return;
+    }
+
+    if (frameType != AV_FRAME_TYPE_SINGLE) {
+        return;
+    }
+
+    aze0_rx_seen = true;
+    uint8_t seq = static_cast<uint8_t>(extractBits(data, av_seq_nibble_field));
+    if (seq == AV_SEQ_BOOT_INIT) {
+        internal_aze0_seq_nibble = AV_SEQ_MIN;
+    } else if (seq <= AV_SEQ_MAX) {
+        internal_aze0_seq_nibble = seq;
+    }
+
+    if (header == AZE0_PANEL_CMD_HEADER &&
+        extractBits(data, aze0_status2_field) == AZE0_PANEL_STATUS2_BUTTON &&
+        extractBits(data, aze0_button_active_field) == AZE0_PANEL_BUTTON_ACTIVE &&
+        activeSequence != CanSequence::DISMISS_NAG_AZE0) {
+        aze0_user_button_seen = true;
+    }
+}
+
+static void updateAze0NagState(unsigned long currentTimeMs) {
+    bool rxSeen = aze0_rx_seen;
+    bool userBtn = aze0_user_button_seen;
+    aze0_rx_seen = false;
+    aze0_user_button_seen = false;
+
+    if (rxSeen) {
+        aze0_last_rx_ms = currentTimeMs;
+    }
+
+    switch (aze0_nag_state) {
+        case Aze0NagState::SLEEPING:
+            if (rxSeen) {
+                if (userBtn) {
+                    aze0_nag_state = Aze0NagState::ACTIVE;
+                } else {
+                    aze0_wake_time_ms = currentTimeMs;
+                    aze0_nag_state = Aze0NagState::WAITING_DELAY;
+                    if (aze0_nag_delay_ms == 0) {
+                        if (car_in_reverse) {
+                            aze0_nag_state = Aze0NagState::PENDING_REVERSE;
+                        } else if (activeSequence == CanSequence::NONE) {
+                            aze0_nag_state = Aze0NagState::ACTIVE;
+                            handleAze0NagScreenPopup();
+                        }
+                    }
+                }
+            }
+            break;
+
+        case Aze0NagState::WAITING_DELAY:
+            if (!rxSeen && (unsigned long)(currentTimeMs - aze0_last_rx_ms) >= AZE0_BUS_SLEEP_TIMEOUT_MS) {
+                aze0_nag_state = Aze0NagState::SLEEPING;
+            } else if (userBtn) {
+                aze0_nag_state = Aze0NagState::ACTIVE;
+            } else if ((unsigned long)(currentTimeMs - aze0_wake_time_ms) >= aze0_nag_delay_ms) {
+                if (car_in_reverse) {
+                    aze0_nag_state = Aze0NagState::PENDING_REVERSE;
+                } else if (activeSequence == CanSequence::NONE) {
+                    aze0_nag_state = Aze0NagState::ACTIVE;
+                    handleAze0NagScreenPopup();
+                }
+            }
+            break;
+
+        case Aze0NagState::PENDING_REVERSE:
+            if (!rxSeen && (unsigned long)(currentTimeMs - aze0_last_rx_ms) >= AZE0_BUS_SLEEP_TIMEOUT_MS) {
+                aze0_nag_state = Aze0NagState::SLEEPING;
+            } else if (userBtn) {
+                aze0_nag_state = Aze0NagState::ACTIVE;
+            } else if (!car_in_reverse && activeSequence == CanSequence::NONE) {
+                aze0_nag_state = Aze0NagState::ACTIVE;
+                handleAze0NagScreenPopup();
+            }
+            break;
+
+        case Aze0NagState::ACTIVE:
+            if (!rxSeen && (unsigned long)(currentTimeMs - aze0_last_rx_ms) >= AZE0_BUS_SLEEP_TIMEOUT_MS) {
+                aze0_nag_state = Aze0NagState::SLEEPING;
+            }
+            break;
     }
 }
 
@@ -296,6 +435,7 @@ static const MessageParser parsers[] = {
     CAN_PARSER(av_display_status_readout, handleAVDisplayStatusMessage),
     CAN_PARSER(av_popup_status_readout, handleAVPopupStatusMessage),
     CAN_PARSER(av_gps_readout, handleAVGPSMessage),
+    CAN_PARSER(aze0_panel_button_readout, handleAze0PanelMessage),
 };
 
 // Can message reception handler, to be called when a CAN message is received
@@ -348,6 +488,61 @@ static void avSeqPayloadModifier(uint8_t* data, uint8_t len) {
     }
 }
 
+static void aze0PressPayloadModifier(uint8_t* data, uint8_t len) {
+    if (len > AV_CMD_SEQ_BYTE) {
+        internal_aze0_seq_nibble = (internal_aze0_seq_nibble % AV_SEQ_MAX) + AV_SEQ_MIN;
+        data[AV_CMD_SEQ_BYTE] = static_cast<uint8_t>(internal_aze0_seq_nibble << AV_SEQ_NIBBLE_SHIFT);
+    }
+    if (len > AZE0_CMD_BUTTON_BYTE) {
+        data[AZE0_CMD_BUTTON_BYTE] = aze0_nag_button_code;
+    }
+}
+
+static void aze0ReleasePayloadModifier(uint8_t* data, uint8_t len) {
+    if (len > AV_CMD_SEQ_BYTE) {
+        internal_aze0_seq_nibble = (internal_aze0_seq_nibble % AV_SEQ_MAX) + AV_SEQ_MIN;
+        data[AV_CMD_SEQ_BYTE] = static_cast<uint8_t>(internal_aze0_seq_nibble << AV_SEQ_NIBBLE_SHIFT);
+    }
+    if (len > AZE0_CMD_BUTTON_BYTE) {
+        data[AZE0_CMD_BUTTON_BYTE] = static_cast<uint8_t>(aze0_nag_button_code & AZE0_BUTTON_RELEASE_MASK);
+    }
+}
+
+static bool equalsIgnoreCase(const char* a, const char* b) {
+    if (!a || !b) return false;
+    while (*a && *b) {
+        if (std::tolower(static_cast<unsigned char>(*a)) != std::tolower(static_cast<unsigned char>(*b))) {
+            return false;
+        }
+        a++;
+        b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+uint8_t parseAze0NagButtonCode(const char* name) {
+    if (!name || *name == '\0') {
+        return 0;
+    }
+    if (equalsIgnoreCase(name, "status")) return AZE0_BTN_STATUS;
+    if (equalsIgnoreCase(name, "map"))    return AZE0_BTN_MAP;
+    if (equalsIgnoreCase(name, "fm"))     return AZE0_BTN_FM_AM;
+    if (equalsIgnoreCase(name, "menu"))   return AZE0_BTN_MENU;
+    if (equalsIgnoreCase(name, "ze"))     return AZE0_BTN_ZERO_EMISSION;
+    if (equalsIgnoreCase(name, "cd"))     return AZE0_BTN_CD;
+    if (equalsIgnoreCase(name, "aux"))    return AZE0_BTN_AUX;
+
+    if (name[0] == '0' && (name[1] == 'x' || name[1] == 'X') &&
+        std::isxdigit(static_cast<unsigned char>(name[2]))) {
+        char* endPtr = nullptr;
+        unsigned long parsed = std::strtoul(name + 2, &endPtr, 16);
+        if (endPtr != (name + 2) && *endPtr == '\0' && parsed >= 0x80UL && parsed <= 0xFFUL) {
+            return static_cast<uint8_t>(parsed);
+        }
+    }
+    return 0;
+}
+
 static const SequenceStep seq_refresh[] = {
     MSG_DLY_STEP(hvac_init, 20, 100, 1000),
     MSG_STEP(idle_data, 20, 100)
@@ -390,6 +585,31 @@ static const SequenceStep seq_dismiss_nag[] = {
     MSG_MOD_STEP(steering_wheel_button_phone_release, 1, 50, avSeqPayloadModifier)
 };
 
+static SequenceStep seq_dismiss_nag_aze0[2] = {
+    MSG_MOD_STEP(aze0_panel_button_cmd, AZE0_NAG_DEFAULT_FRAMES - 1, 100, aze0PressPayloadModifier),
+    MSG_MOD_STEP(aze0_panel_button_cmd, 1, 50, aze0ReleasePayloadModifier)
+};
+
+void setAze0NagConfig(uint8_t buttonCode, uint32_t delayMs, uint8_t frameCount) {
+    if (buttonCode != 0) {
+        aze0_nag_button_code = buttonCode;
+    }
+    aze0_nag_delay_ms = (delayMs > AZE0_NAG_MAX_DELAY_MS) ? AZE0_NAG_MAX_DELAY_MS : delayMs;
+    if (frameCount < AZE0_NAG_MIN_FRAMES) {
+        frameCount = AZE0_NAG_MIN_FRAMES;
+    } else if (frameCount > AZE0_NAG_MAX_FRAMES) {
+        frameCount = AZE0_NAG_MAX_FRAMES;
+    }
+    aze0_nag_frame_count = frameCount;
+    if (frameCount == 1) {
+        seq_dismiss_nag_aze0[0].repeats = 1;
+        seq_dismiss_nag_aze0[0].intervalMs = 50;
+    } else {
+        seq_dismiss_nag_aze0[0].repeats = frameCount - 1;
+        seq_dismiss_nag_aze0[0].intervalMs = 100;
+    }
+}
+
 struct SequenceDef {
     CanSequence seq;
     const SequenceStep* steps;
@@ -408,6 +628,11 @@ static const SequenceDef sequence_map[] = {
 };
 
 static const SequenceDef* findSequenceDef(CanSequence seq) {
+    if (seq == CanSequence::DISMISS_NAG_AZE0) {
+        static SequenceDef aze0_def = { CanSequence::DISMISS_NAG_AZE0, seq_dismiss_nag_aze0, 2, false };
+        aze0_def.length = (aze0_nag_frame_count == 1) ? 1 : 2;
+        return &aze0_def;
+    }
     for (const auto& def : sequence_map) {
         if (def.seq == seq) {
             return &def;
@@ -434,6 +659,8 @@ void startSequence(CanSequence seq, unsigned long currentTimeMs) {
 }
 
 CanSeqResult manageCANSequence(unsigned long currentTimeMs) {
+    updateAze0NagState(currentTimeMs);
+
     if (activeSequence == CanSequence::NONE) return CanSeqResult::IDLE;
     if ((long)(currentTimeMs - nextCANEventTime) < 0) return CanSeqResult::PROCESSING;
 
