@@ -11,7 +11,10 @@ enum class ConfigStatus {
     ERROR_HOSTNAME_LENGTH,
     ERROR_HOSTNAME_HYPHEN,
     ERROR_HOSTNAME_CHARS,
-    ERROR_PORT_RANGE
+    ERROR_PORT_RANGE,
+    ERROR_AZE0_BUTTON,
+    ERROR_AZE0_DELAY_RANGE,
+    ERROR_AZE0_FRAMES_RANGE
 };
 
 void initConfiguration();
@@ -58,6 +61,15 @@ ConfigStatus setHassDiscoveryEnabled(bool value);
 
 bool getNagDismissEnabled();
 ConfigStatus setNagDismissEnabled(bool value);
+
+const char* getAze0NagButton();
+ConfigStatus setAze0NagButton(const char* value);
+
+int getAze0NagDelay();
+ConfigStatus setAze0NagDelay(int value);
+
+int getAze0NagFrames();
+ConfigStatus setAze0NagFrames(int value);
 
 bool getTrackingEnabled();
 ConfigStatus setTrackingEnabled(bool value);

@@ -14,6 +14,7 @@ std::vector<SentCANMessage> sentCANMessages;
 
 bool carIsAwake = false;
 int nagScreenPopupCount = 0;
+int aze0NagScreenPopupCount = 0;
 int gpsDataUpdateCount = 0;
 LeafGpsData lastGpsData_value = {};
 
@@ -91,6 +92,10 @@ void handleVentilationMode(VentilationMode mode) {
 
 void handleNagScreenPopup() {
     nagScreenPopupCount++;
+}
+
+void handleAze0NagScreenPopup() {
+    aze0NagScreenPopupCount++;
 }
 
 void handleGPSData(const LeafGpsData& gps) {

@@ -1,5 +1,6 @@
 #include "cliParser.h"
 #include <Arduino.h>
+#include "canLeafZE1.h"
 #include "configuration.h"
 #include "version.h"
 
@@ -20,6 +21,24 @@ static bool applyBoolParam(const char* val, ConfigStatus (*setter)(bool), Config
     }
     status = setter(b);
     return true;
+}
+
+// Parses a strict base-10 integer string. Returns false on empty or trailing junk.
+static bool parseStrictInt(const char* val, int& out) {
+    if (!val || *val == '\0') return false;
+    char* endPtr = nullptr;
+    long parsed = strtol(val, &endPtr, 10);
+    if (endPtr == val || *endPtr != '\0') return false;
+    out = static_cast<int>(parsed);
+    return true;
+}
+
+static void syncAze0NagConfig() {
+    setAze0NagConfig(
+        parseAze0NagButtonCode(getAze0NagButton()),
+        static_cast<uint32_t>(getAze0NagDelay()),
+        static_cast<uint8_t>(getAze0NagFrames())
+    );
 }
 
 void executeCommand(char* cmd) {
@@ -46,6 +65,9 @@ void executeCommand(char* cmd) {
         Serial.printf("  mqtt_tls: %s\n", getMqttTls() ? "true" : "false");
         Serial.printf("  hass_discovery: %s\n", getHassDiscoveryEnabled() ? "true" : "false");
         Serial.printf("  nag_dismiss: %s\n", getNagDismissEnabled() ? "true" : "false");
+        Serial.printf("  aze0_nag_button: %s\n", getAze0NagButton());
+        Serial.printf("  aze0_nag_delay: %d\n", getAze0NagDelay());
+        Serial.printf("  aze0_nag_frames: %d\n", getAze0NagFrames());
         Serial.printf("  tracking: %s\n", getTrackingEnabled() ? "true" : "false");
         if (!showSecrets) {
             Serial.println("  (use 'list --secrets' to display secret values)");
@@ -69,6 +91,9 @@ void executeCommand(char* cmd) {
             else if (strcmp(key, "mqtt_tls") == 0) Serial.println(getMqttTls() ? "true" : "false");
             else if (strcmp(key, "hass_discovery") == 0) Serial.println(getHassDiscoveryEnabled() ? "true" : "false");
             else if (strcmp(key, "nag_dismiss") == 0) Serial.println(getNagDismissEnabled() ? "true" : "false");
+            else if (strcmp(key, "aze0_nag_button") == 0) Serial.println(getAze0NagButton());
+            else if (strcmp(key, "aze0_nag_delay") == 0) Serial.println(getAze0NagDelay());
+            else if (strcmp(key, "aze0_nag_frames") == 0) Serial.println(getAze0NagFrames());
             else if (strcmp(key, "tracking") == 0) Serial.println(getTrackingEnabled() ? "true" : "false");
             else Serial.println("Unknown parameter.");
         } else {
@@ -104,6 +129,20 @@ void executeCommand(char* cmd) {
             else if (strcmp(key, "mqtt_tls") == 0) { if (!applyBoolParam(val, setMqttTls, status)) return; }
             else if (strcmp(key, "hass_discovery") == 0) { if (!applyBoolParam(val, setHassDiscoveryEnabled, status)) return; }
             else if (strcmp(key, "nag_dismiss") == 0) { if (!applyBoolParam(val, setNagDismissEnabled, status)) return; }
+            else if (strcmp(key, "aze0_nag_button") == 0) {
+                status = setAze0NagButton(val);
+                if (status == ConfigStatus::OK) syncAze0NagConfig();
+            }
+            else if (strcmp(key, "aze0_nag_delay") == 0) {
+                int delayMs = 0;
+                status = parseStrictInt(val, delayMs) ? setAze0NagDelay(delayMs) : ConfigStatus::ERROR_AZE0_DELAY_RANGE;
+                if (status == ConfigStatus::OK) syncAze0NagConfig();
+            }
+            else if (strcmp(key, "aze0_nag_frames") == 0) {
+                int frames = 0;
+                status = parseStrictInt(val, frames) ? setAze0NagFrames(frames) : ConfigStatus::ERROR_AZE0_FRAMES_RANGE;
+                if (status == ConfigStatus::OK) syncAze0NagConfig();
+            }
             else if (strcmp(key, "tracking") == 0) { if (!applyBoolParam(val, setTrackingEnabled, status)) return; }
             else {
                 Serial.println("Unknown parameter.");
@@ -124,6 +163,12 @@ void executeCommand(char* cmd) {
                 Serial.println("Error: Hostname can only contain letters, numbers, and hyphens.");
             } else if (status == ConfigStatus::ERROR_PORT_RANGE) {
                 Serial.println("Error: Invalid port number. Must be 1-65535. Value not updated.");
+            } else if (status == ConfigStatus::ERROR_AZE0_BUTTON) {
+                Serial.println("Error: Invalid button. Use status, map, fm, menu, ze, cd, aux, or hex 0x80-0xFF.");
+            } else if (status == ConfigStatus::ERROR_AZE0_DELAY_RANGE) {
+                Serial.println("Error: Invalid delay. Must be 0-60000 ms.");
+            } else if (status == ConfigStatus::ERROR_AZE0_FRAMES_RANGE) {
+                Serial.println("Error: Invalid frame count. Must be 1-5.");
             } else {
                 Serial.println("Error: Failed to update value.");
             }

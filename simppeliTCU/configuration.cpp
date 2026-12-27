@@ -1,5 +1,6 @@
 #include "configuration.h"
 #include <Preferences.h>
+#include "canLeafZE1.h"
 #include "stringBuffer.h"
 
 static Preferences preferences;
@@ -108,6 +109,9 @@ static ConfigBool       conf_locking_enabled("locking_enabled", false);
 static ConfigBool       conf_mqtt_tls("mqtt_tls", true);
 static ConfigBool       conf_hass_discovery("hass_discovery", true);
 static ConfigBool       conf_nag_dismiss("nag_dismiss", true);
+static ConfigString<16> conf_aze0_nag_button("aze0_nag_btn", "status");
+static ConfigInt        conf_aze0_nag_delay("aze0_nag_dly", AZE0_NAG_DEFAULT_DELAY_MS);
+static ConfigInt        conf_aze0_nag_frames("aze0_nag_frm", AZE0_NAG_DEFAULT_FRAMES);
 static ConfigBool       conf_tracking("tracking", false);
 
 void initConfiguration() {
@@ -130,6 +134,9 @@ void initConfiguration() {
     conf_mqtt_tls.load();
     conf_hass_discovery.load();
     conf_nag_dismiss.load();
+    conf_aze0_nag_button.load();
+    conf_aze0_nag_delay.load();
+    conf_aze0_nag_frames.load();
     conf_tracking.load();
 }
 
@@ -207,6 +214,30 @@ ConfigStatus setHassDiscoveryEnabled(bool value) { return conf_hass_discovery.se
 
 bool getNagDismissEnabled() { return conf_nag_dismiss.get(); }
 ConfigStatus setNagDismissEnabled(bool value) { return conf_nag_dismiss.set(value); }
+
+const char* getAze0NagButton() { return conf_aze0_nag_button.get(); }
+ConfigStatus setAze0NagButton(const char* value) {
+    if (parseAze0NagButtonCode(value) == 0) {
+        return ConfigStatus::ERROR_AZE0_BUTTON;
+    }
+    return conf_aze0_nag_button.set(value);
+}
+
+int getAze0NagDelay() { return conf_aze0_nag_delay.get(); }
+ConfigStatus setAze0NagDelay(int value) {
+    if (value < 0 || static_cast<uint32_t>(value) > AZE0_NAG_MAX_DELAY_MS) {
+        return ConfigStatus::ERROR_AZE0_DELAY_RANGE;
+    }
+    return conf_aze0_nag_delay.set(value);
+}
+
+int getAze0NagFrames() { return conf_aze0_nag_frames.get(); }
+ConfigStatus setAze0NagFrames(int value) {
+    if (value < AZE0_NAG_MIN_FRAMES || value > AZE0_NAG_MAX_FRAMES) {
+        return ConfigStatus::ERROR_AZE0_FRAMES_RANGE;
+    }
+    return conf_aze0_nag_frames.set(value);
+}
 
 bool getTrackingEnabled() { return conf_tracking.get(); }
 ConfigStatus setTrackingEnabled(bool value) { return conf_tracking.set(value); }

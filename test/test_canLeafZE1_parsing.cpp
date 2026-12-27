@@ -14,6 +14,7 @@ struct SentCANMessage {
 extern std::vector<SentCANMessage> sentCANMessages;
 extern bool carIsAwake;
 extern int nagScreenPopupCount;
+extern int aze0NagScreenPopupCount;
 extern int gpsDataUpdateCount;
 extern LeafGpsData lastGpsData_value;
 extern float lastSOC_value;
@@ -54,6 +55,7 @@ namespace {
         lastCooling_value = false;
         lastOdometer_value = 0;
         nagScreenPopupCount = 0;
+        aze0NagScreenPopupCount = 0;
         gpsDataUpdateCount = 0;
         lastGpsData_value = {};
         sentCANMessages.clear();
@@ -580,6 +582,246 @@ TEST(CanLeafZE1Parsing, AVCanGPS_InterleavedAndNonGpsFrames) {
     EXPECT_EQ(lastGpsData_value.lon_ms, 36000u);
     EXPECT_NEAR(lastGpsData_value.latitude, 61.498333, 1e-6);
     EXPECT_NEAR(lastGpsData_value.longitude, 23.760000, 1e-6);
+}
+
+// Test AZE0 button name / hex code parser
+TEST(CanLeafZE1Parsing, Aze0Nag_ButtonCodeParsing) {
+    EXPECT_EQ(parseAze0NagButtonCode("status"), AZE0_BTN_STATUS);
+    EXPECT_EQ(parseAze0NagButtonCode("STATUS"), AZE0_BTN_STATUS);
+    EXPECT_EQ(parseAze0NagButtonCode("map"), AZE0_BTN_MAP);
+    EXPECT_EQ(parseAze0NagButtonCode("fm"), AZE0_BTN_FM_AM);
+    EXPECT_EQ(parseAze0NagButtonCode("FM"), AZE0_BTN_FM_AM);
+    EXPECT_EQ(parseAze0NagButtonCode("menu"), AZE0_BTN_MENU);
+    EXPECT_EQ(parseAze0NagButtonCode("ze"), AZE0_BTN_ZERO_EMISSION);
+    EXPECT_EQ(parseAze0NagButtonCode("cd"), AZE0_BTN_CD);
+    EXPECT_EQ(parseAze0NagButtonCode("aux"), AZE0_BTN_AUX);
+    EXPECT_EQ(parseAze0NagButtonCode("0xB1"), 0xB1u);
+    EXPECT_EQ(parseAze0NagButtonCode("0x80"), 0x80u);
+    EXPECT_EQ(parseAze0NagButtonCode("0xff"), 0xFFu);
+
+    EXPECT_EQ(parseAze0NagButtonCode(nullptr), 0u);
+    EXPECT_EQ(parseAze0NagButtonCode(""), 0u);
+    EXPECT_EQ(parseAze0NagButtonCode("invalid"), 0u);
+    EXPECT_EQ(parseAze0NagButtonCode("0x"), 0u);
+    EXPECT_EQ(parseAze0NagButtonCode("0x7F"), 0u);
+    EXPECT_EQ(parseAze0NagButtonCode("0x100"), 0u);
+    EXPECT_EQ(parseAze0NagButtonCode("0xB1Z"), 0u);
+    EXPECT_EQ(parseAze0NagButtonCode("0x+B1"), 0u);
+    EXPECT_EQ(parseAze0NagButtonCode("0x B1"), 0u);
+}
+
+// Test 0x601 collision guard: AZE0 AV-CAN 0x601 keep-alive/ACK must not set carIsAwake
+TEST(CanLeafZE1Parsing, Aze0Nag_601DoesNotFalselyWakeCar) {
+    resetMocks();
+
+    uint8_t aze0KeepAlive601[] = {0xF0, 0x20, 0x0A, 0x01, 0xFF, 0xFF, 0xFF, 0xFF};
+    uint8_t aze0Ack601[]       = {0xE0, 0x30, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    handleReceivedMessage(0x601, aze0KeepAlive601, sizeof(aze0KeepAlive601));
+    handleReceivedMessage(0x601, aze0Ack601, sizeof(aze0Ack601));
+    EXPECT_FALSE(carIsAwake);
+
+    // ZE1 IT-CAN wakeup 0x601 (83 C0) still wakes the car
+    uint8_t ze1Wake601[] = {0x83, 0xC0};
+    handleReceivedMessage(0x601, ze1Wake601, sizeof(ze1Wake601));
+    EXPECT_TRUE(carIsAwake);
+}
+
+// Test AZE0 wake delay, one-shot dismissal, bus sleep re-arm, and zero ZE1 cross-talk
+TEST(CanLeafZE1Parsing, Aze0Nag_WakeDelayAndSleepRearm) {
+    resetMocks();
+    setAze0NagConfig(AZE0_NAG_DEFAULT_BUTTON, 9000, 3);
+
+    // Ensure state machine starts clean in SLEEPING after >5s silence
+    EXPECT_EQ(manageCANSequence(100000), CanSeqResult::IDLE);
+
+    uint8_t aze0Idle681[] = {0xF0, 0x20, 0x0A, 0x01, 0xFF, 0xFF, 0xFF, 0xFF};
+    uint8_t aze0Idle601[] = {0xF0, 0x20, 0x0A, 0x01, 0xFF, 0xFF, 0xFF, 0xFF};
+
+    // First 0x681 at t = 110000 ms starts the 9000 ms countdown
+    handleReceivedMessage(0x681, aze0Idle681, sizeof(aze0Idle681));
+    handleReceivedMessage(0x601, aze0Idle601, sizeof(aze0Idle601));
+    EXPECT_EQ(manageCANSequence(110000), CanSeqResult::IDLE);
+    EXPECT_EQ(aze0NagScreenPopupCount, 0);
+    EXPECT_EQ(nagScreenPopupCount, 0);
+    EXPECT_FALSE(carIsAwake);
+
+    // Periodic keep-alives every 500 ms until t = 118500 ms must not trigger early
+    for (unsigned long t = 110500; t <= 118500; t += 500) {
+        handleReceivedMessage(0x681, aze0Idle681, sizeof(aze0Idle681));
+        EXPECT_EQ(manageCANSequence(t), CanSeqResult::IDLE);
+    }
+    EXPECT_EQ(aze0NagScreenPopupCount, 0);
+
+    // At t = 119000 ms (9000 ms elapsed): triggers AZE0 nag dismiss once
+    handleReceivedMessage(0x681, aze0Idle681, sizeof(aze0Idle681));
+    EXPECT_EQ(manageCANSequence(119000), CanSeqResult::IDLE);
+    EXPECT_EQ(aze0NagScreenPopupCount, 1);
+    EXPECT_EQ(nagScreenPopupCount, 0);
+
+    // Continued driving keep-alives must not re-trigger
+    for (unsigned long t = 119500; t <= 130000; t += 500) {
+        handleReceivedMessage(0x681, aze0Idle681, sizeof(aze0Idle681));
+        EXPECT_EQ(manageCANSequence(t), CanSeqResult::IDLE);
+    }
+    EXPECT_EQ(aze0NagScreenPopupCount, 1);
+
+    // Car turns off: 5000 ms without 0x681 returns to SLEEPING
+    EXPECT_EQ(manageCANSequence(134999), CanSeqResult::IDLE);
+    EXPECT_EQ(manageCANSequence(135000), CanSeqResult::IDLE);
+
+    // Next power-on at t = 140000 ms re-triggers after 9000 ms (t = 149000 ms)
+    handleReceivedMessage(0x681, aze0Idle681, sizeof(aze0Idle681));
+    EXPECT_EQ(manageCANSequence(140000), CanSeqResult::IDLE);
+    for (unsigned long t = 140500; t <= 148500; t += 500) {
+        handleReceivedMessage(0x681, aze0Idle681, sizeof(aze0Idle681));
+        EXPECT_EQ(manageCANSequence(t), CanSeqResult::IDLE);
+    }
+    EXPECT_EQ(aze0NagScreenPopupCount, 1);
+    handleReceivedMessage(0x681, aze0Idle681, sizeof(aze0Idle681));
+    EXPECT_EQ(manageCANSequence(149000), CanSeqResult::IDLE);
+    EXPECT_EQ(aze0NagScreenPopupCount, 2);
+
+    // Leave AZE0 state machine in SLEEPING
+    EXPECT_EQ(manageCANSequence(160000), CanSeqResult::IDLE);
+}
+
+// Test AZE0 DISMISS_NAG_AZE0 sequence execution (3-frame default, 4-frame, 1-frame, and seq wrap)
+TEST(CanLeafZE1Parsing, Aze0Nag_SequenceExecutionAndOptions) {
+    resetMocks();
+
+    // Sync sequence counter to 6 via 0x601 ACK so we also test 7 -> 1 wrap-around
+    uint8_t ackSeq6[] = {0xE0, 0x60, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    handleReceivedMessage(0x601, ackSeq6, sizeof(ackSeq6));
+
+    // 1) Default 3-frame Status button (0xB1 press, 0xB1 press, 0x31 release)
+    setAze0NagConfig(AZE0_BTN_STATUS, 9000, 3);
+    startSequence(CanSequence::DISMISS_NAG_AZE0, 200000);
+    EXPECT_EQ(activeSequence, CanSequence::DISMISS_NAG_AZE0);
+
+    // t = 200000: Frame 1 (press, seq 0x70)
+    EXPECT_EQ(manageCANSequence(200000), CanSeqResult::PROCESSING);
+    ASSERT_EQ(sentCANMessages.size(), 1u);
+    const uint8_t expStatus1[8] = {0x04, 0x70, 0x40, 0x0D, 0xB1, 0xFF, 0xFF, 0xFF};
+    EXPECT_EQ(sentCANMessages[0].id, 0x681u);
+    EXPECT_EQ(0, std::memcmp(sentCANMessages[0].data, expStatus1, 8));
+
+    // t = 200100: Frame 2 (press, seq wraps 7 -> 1 = 0x10)
+    EXPECT_EQ(manageCANSequence(200099), CanSeqResult::PROCESSING);
+    EXPECT_EQ(sentCANMessages.size(), 1u);
+    EXPECT_EQ(manageCANSequence(200100), CanSeqResult::PROCESSING);
+    ASSERT_EQ(sentCANMessages.size(), 2u);
+    const uint8_t expStatus2[8] = {0x04, 0x10, 0x40, 0x0D, 0xB1, 0xFF, 0xFF, 0xFF};
+    EXPECT_EQ(0, std::memcmp(sentCANMessages[1].data, expStatus2, 8));
+
+    // t = 200200: Frame 3 (release 0x31, seq 0x20)
+    EXPECT_EQ(manageCANSequence(200200), CanSeqResult::PROCESSING);
+    ASSERT_EQ(sentCANMessages.size(), 3u);
+    const uint8_t expStatus3[8] = {0x04, 0x20, 0x40, 0x0D, 0x31, 0xFF, 0xFF, 0xFF};
+    EXPECT_EQ(0, std::memcmp(sentCANMessages[2].data, expStatus3, 8));
+
+    // t = 200250: sequence finishes
+    EXPECT_EQ(manageCANSequence(200250), CanSeqResult::SEQUENCE_FINISHED);
+    EXPECT_EQ(activeSequence, CanSequence::NONE);
+
+    // 2) 1-frame FM/AM option (matches nowo.js single press frame)
+    sentCANMessages.clear();
+    setAze0NagConfig(AZE0_BTN_FM_AM, 9000, 1);
+    startSequence(CanSequence::DISMISS_NAG_AZE0, 201000);
+    EXPECT_EQ(manageCANSequence(201000), CanSeqResult::PROCESSING);
+    ASSERT_EQ(sentCANMessages.size(), 1u);
+    const uint8_t expFm1[8] = {0x04, 0x30, 0x40, 0x0D, 0xA3, 0xFF, 0xFF, 0xFF};
+    EXPECT_EQ(sentCANMessages[0].id, 0x681u);
+    EXPECT_EQ(0, std::memcmp(sentCANMessages[0].data, expFm1, 8));
+    EXPECT_EQ(manageCANSequence(201050), CanSeqResult::SEQUENCE_FINISHED);
+    EXPECT_EQ(sentCANMessages.size(), 1u);
+
+    // 3) 4-frame Map option (3 press + 1 release, matches DBC 4-message pattern)
+    sentCANMessages.clear();
+    setAze0NagConfig(AZE0_BTN_MAP, 9000, 4);
+    startSequence(CanSequence::DISMISS_NAG_AZE0, 202000);
+    EXPECT_EQ(manageCANSequence(202000), CanSeqResult::PROCESSING);
+    EXPECT_EQ(manageCANSequence(202100), CanSeqResult::PROCESSING);
+    EXPECT_EQ(manageCANSequence(202200), CanSeqResult::PROCESSING);
+    EXPECT_EQ(manageCANSequence(202300), CanSeqResult::PROCESSING);
+    EXPECT_EQ(manageCANSequence(202350), CanSeqResult::SEQUENCE_FINISHED);
+    ASSERT_EQ(sentCANMessages.size(), 4u);
+    EXPECT_EQ(sentCANMessages[0].data[4], 0x8Cu);
+    EXPECT_EQ(sentCANMessages[1].data[4], 0x8Cu);
+    EXPECT_EQ(sentCANMessages[2].data[4], 0x8Cu);
+    EXPECT_EQ(sentCANMessages[3].data[4], 0x0Cu); // release
+
+    // Restore defaults
+    setAze0NagConfig(AZE0_NAG_DEFAULT_BUTTON, AZE0_NAG_DEFAULT_DELAY_MS, AZE0_NAG_DEFAULT_FRAMES);
+}
+
+// Test manual physical bezel button press cancels AZE0 auto-dismiss
+TEST(CanLeafZE1Parsing, Aze0Nag_ManualButtonCancelsAutoDismiss) {
+    resetMocks();
+    setAze0NagConfig(AZE0_NAG_DEFAULT_BUTTON, 9000, 3);
+    EXPECT_EQ(manageCANSequence(300000), CanSeqResult::IDLE);
+
+    uint8_t aze0Idle681[]   = {0xF0, 0x20, 0x0A, 0x01, 0xFF, 0xFF, 0xFF, 0xFF};
+    uint8_t userMapPress[]  = {0x04, 0x50, 0x40, 0x0D, 0x8C, 0xFF, 0xFF, 0xFF};
+
+    // Wake up at t = 310000
+    handleReceivedMessage(0x681, aze0Idle681, sizeof(aze0Idle681));
+    EXPECT_EQ(manageCANSequence(310000), CanSeqResult::IDLE);
+
+    // Driver presses Map manually at t = 313000
+    handleReceivedMessage(0x681, userMapPress, sizeof(userMapPress));
+    EXPECT_EQ(manageCANSequence(313000), CanSeqResult::IDLE);
+
+    // Keep-alives past 9 s delay must NOT trigger auto-dismiss
+    for (unsigned long t = 313500; t <= 322000; t += 500) {
+        handleReceivedMessage(0x681, aze0Idle681, sizeof(aze0Idle681));
+        EXPECT_EQ(manageCANSequence(t), CanSeqResult::IDLE);
+    }
+    EXPECT_EQ(aze0NagScreenPopupCount, 0);
+
+    // Return to SLEEPING
+    EXPECT_EQ(manageCANSequence(330000), CanSeqResult::IDLE);
+}
+
+// Test AZE0 nag dismissal deferred while car is in Reverse and aborted if shifted into Reverse
+TEST(CanLeafZE1Parsing, Aze0Nag_DeferredAndAbortedInReverse) {
+    resetMocks();
+    setAze0NagConfig(AZE0_NAG_DEFAULT_BUTTON, 2000, 3);
+    EXPECT_EQ(manageCANSequence(400000), CanSeqResult::IDLE);
+
+    uint8_t aze0Idle681[]  = {0xF0, 0x20, 0x0A, 0x01, 0xFF, 0xFF, 0xFF, 0xFF};
+    uint8_t shifterRev[]   = {0x10, 0x00, 0x00};
+    uint8_t shifterDrive[] = {0x20, 0x00, 0x00};
+
+    // Wake up and shift into Reverse before delay expires
+    handleReceivedMessage(0x681, aze0Idle681, sizeof(aze0Idle681));
+    EXPECT_EQ(manageCANSequence(410000), CanSeqResult::IDLE);
+    handleReceivedMessage(0x421, shifterRev, sizeof(shifterRev));
+
+    // Delay expires at t = 412000 while in Reverse -> must defer
+    handleReceivedMessage(0x681, aze0Idle681, sizeof(aze0Idle681));
+    EXPECT_EQ(manageCANSequence(412000), CanSeqResult::IDLE);
+    EXPECT_EQ(aze0NagScreenPopupCount, 0);
+
+    // Exit Reverse into Drive -> triggers AZE0 nag dismiss immediately
+    handleReceivedMessage(0x421, shifterDrive, sizeof(shifterDrive));
+    EXPECT_EQ(aze0NagScreenPopupCount, 1);
+
+    // Shifting into Reverse mid-sequence aborts DISMISS_NAG_AZE0 and re-triggers on exit
+    startSequence(CanSequence::DISMISS_NAG_AZE0, 412500);
+    EXPECT_EQ(manageCANSequence(412500), CanSeqResult::PROCESSING);
+    EXPECT_EQ(sentCANMessages.size(), 1u);
+
+    handleReceivedMessage(0x421, shifterRev, sizeof(shifterRev));
+    EXPECT_EQ(activeSequence, CanSequence::NONE);
+    EXPECT_EQ(manageCANSequence(412600), CanSeqResult::IDLE);
+    EXPECT_EQ(sentCANMessages.size(), 1u);
+
+    handleReceivedMessage(0x421, shifterDrive, sizeof(shifterDrive));
+    EXPECT_EQ(aze0NagScreenPopupCount, 2);
+
+    // Restore defaults and sleep state
+    setAze0NagConfig(AZE0_NAG_DEFAULT_BUTTON, AZE0_NAG_DEFAULT_DELAY_MS, AZE0_NAG_DEFAULT_FRAMES);
+    EXPECT_EQ(manageCANSequence(430000), CanSeqResult::IDLE);
 }
 
 

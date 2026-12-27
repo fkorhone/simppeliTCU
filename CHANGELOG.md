@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Nissan Leaf AZE0 Infotainment Nag Screen Auto-Dismiss (parallel with ZE1)**
+  - Automatically detects AZE0 AV-CAN (`0x681`/`0x601`) wakeups after bus sleep and sends a configurable `0x681` button press/release sequence with rolling sequence tracking and reverse-gear deferral (`0x421`), without affecting ZE1 behavior or IT-CAN `0x601` wakeup detection.
+  - Added optional CLI/NVS configuration keys `aze0_nag_button` (default `status`, supports `status`, `map`, `fm`, `menu`, `ze`, `cd`, `aux`, or hex `0x80`–`0xFF`), `aze0_nag_delay` (default `9000` ms, `0`–`60000`), and `aze0_nag_frames` (default `3`, `1`–`5`) so users can tune AZE0 behavior without reflashing.
 - **New property Odometer metric**
   - Car odometer from CAN message `0x5C5` is shown in the web UI, published on MQTT (`metric/v/p/odometer`) and announced via Home Assistant discovery.
 - **New property Connected for Home Assistant**
